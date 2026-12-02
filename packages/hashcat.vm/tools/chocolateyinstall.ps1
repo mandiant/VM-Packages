@@ -5,9 +5,9 @@ Import-Module vm.common -Force -DisableNameChecking
 $toolName = 'hashcat'
 $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 
-$zipUrl = 'https://github.com/hashcat/hashcat/releases/download/v7.1.2/hashcat-7.1.2.7z'
-$zipSha256 = '80db0316387794ce9d14ed376da75b8a7742972485b45db790f5f8260307ff98'
-$zipName = 'hashcat-7.1.2'
+$zipUrl = 'https://github.com/hashcat/hashcat/releases/download/v8.1.0/hashcat-8.1.0.7z'
+$zipSha256 = '876b8f03c980580a5293334476ddf9ebf5781c4f730c87373c1b4d44eeea97a0'
+$zipName = 'hashcat-8.1.0'
 $toolDir = Join-Path ${Env:RAW_TOOLS_DIR} "$toolName"
 $workingDir = Join-Path "$toolDir" "$zipname"
 
