@@ -4,9 +4,9 @@ Import-Module vm.common -Force -DisableNameChecking
 $toolName = 'hayabusa'
 $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 
-$zipUrl = "https://github.com/Yamato-Security/hayabusa/releases/download/v4.0.0/hayabusa-4.0.0-win-x64.zip"
-$zipSha256 = '6e173c9fd1fa8ee4d95931ea1e1997723330c4779f4f83a96dcd3f1b00d31ff5'
+$zipUrl = "https://github.com/Yamato-Security/hayabusa/releases/download/v4.5.1/hayabusa-4.5.1-win-x64.zip"
+$zipSha256 = 'fb93b5c3c5b723d51ed1f8893354a1a8df627ced185e86d6c75e644fc9229eac'
 
-$executableName = $toolName.ToLower() + "-4.0.0-win-x64.exe"
+$executableName = $toolName.ToLower() + "-4.5.1-win-x64.exe"
 
 VM-Install-From-Zip $toolName $category $zipUrl -zipSha256 $zipSha256 -consoleApp $true -innerFolder $false -executableName $executableName
