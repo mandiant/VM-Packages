@@ -4,8 +4,8 @@ Import-Module vm.common -Force -DisableNameChecking
 $toolName = 'ShellBagsExplorer'
 $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 
-$zipUrl = 'https://download.ericzimmermanstools.com/net9/ShellBagsExplorer.zip'
-$zipSha256 = '56A5ADBCB7649CA4B3F8740EA285FE814AEA4CC8F185EAFBF6A0051ECE9B09CE'
+$zipUrl = 'https://download.ericzimmermanstools.com/net/ShellBagsExplorer.zip'
+$zipSha256 = '02671c3776e3d4e8bbc8b46c63ea4010ea1242a10816c15391c60275af6a8b24'
 
 VM-Install-From-Zip $toolName $category $zipUrl -zipSha256 $zipSha256 -consoleApp $false -innerFolder $true
 $rawToolDir = Join-Path $Env:RAW_TOOLS_DIR "$toolName\$toolName"
