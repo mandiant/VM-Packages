@@ -1,20 +1,15 @@
 $ErrorActionPreference = 'Stop'
 Import-Module vm.common -Force -DisableNameChecking
 
-try {
-    $toolName = 'HxD'
-    $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
+$toolName = 'HxD'
+$category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 
-    $shortcutDir = Join-Path ${Env:TOOL_LIST_DIR} $category
-    $shortcut = Join-Path $shortcutDir "$toolName.lnk"
-    $executablePath = Join-Path ${Env:ProgramFiles} "HxD\HxD.exe" -Resolve
-    Install-ChocolateyShortcut -shortcutFilePath $shortcut -targetPath $executablePath
-    VM-Assert-Path $shortcut
+$zipUrl = 'https://web.archive.org/web/20261106172920id_/https://mh-nexus.de/downloads/HxDSetup.zip'
+$zipSha256 = '5065041c7b03c24b9533a5b32b33db58f2b4924cd84bed41834ff2db51c1cb7c'
 
-    Install-BinFile -Name $toolName -Path $executablePath
+$toolDir = Join-Path ${Env:ProgramFiles} $toolName
+$executablePath = Join-Path $toolDir 'HxD.exe'
 
-    VM-Add-To-Right-Click-Menu $toolName $toolName "`"$executablePath`" `"%1`"" "$executablePath"
-} catch {
-    VM-Write-Log-Exception $_
-}
+VM-Install-With-Installer -toolName $toolName -category $category -fileType 'EXE' -silentArgs '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -executablePath $executablePath -url $zipUrl -sha256 $zipSha256
 
+VM-Add-To-Right-Click-Menu $toolName $toolName "`"$executablePath`" `"%1`"" "$executablePath"
