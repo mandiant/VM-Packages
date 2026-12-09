@@ -3,6 +3,6 @@ Import-Module vm.common -Force -DisableNameChecking
 
 $toolName = 'angr'
 $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
-$version = '==9.2.207'
+$version = '==10.0.8'
 
 VM-Install-With-Pip -toolName $toolName -category $category -version $version
