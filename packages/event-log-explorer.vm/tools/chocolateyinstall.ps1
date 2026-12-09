@@ -5,7 +5,7 @@ $toolName = 'Event Log Explorer'
 $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 
 $exeUrl = 'https://eventlogxp.com/download/elex_setup.exe'
-$exeSha256 = '2fe9a919bd23bda63691b6e0c43fc134edf904f8f65cb5573529aaf81ec7a66b'
+$exeSha256 = '29f1a348d20881592b33ba35f2095b82fdf2ad44cebcdc50903f0746bff65961'
 
 $toolDir = Join-Path ${Env:ProgramFiles(x86)} $toolName
 $executablePath = Join-Path $toolDir "elex.exe"
