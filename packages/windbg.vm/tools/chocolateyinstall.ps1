@@ -5,8 +5,8 @@ try {
     $toolName = 'WinDbg'
     $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 
-    $bundleUrl = "https://windbg.download.prss.microsoft.com/dbazure/prod/1-2611-4001-0/windbg.msixbundle"
-    $bundleSha256 = "158f6365f365a939429977f7bc4ca3d15f8c2a39bc3acd2b297fc36a31d69274"
+    $bundleUrl = "https://windbg.download.prss.microsoft.com/dbazure/prod/1-2612-1001-0/windbg.msixbundle"
+    $bundleSha256 = "79e3f24d34d2858a06da383e99c8ef79b13d1c869fbbfd5812821bd7962cf63b"
 
     $packageArgs = @{
         packageName   = ${Env:ChocolateyPackageName}
