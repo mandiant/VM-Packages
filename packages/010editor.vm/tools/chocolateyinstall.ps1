@@ -5,10 +5,10 @@ try {
   $toolName = '010Editor'
   $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 
-  $url   = 'https://download.sweetscape.com/010EditorWin32Installer17.0.exe'
-  $checksum = '7614c87d534b12c12ddc04a0c06e2132aad217bd42fe189d1167aa4ff0ba97e1'
-  $url64 = 'https://download.sweetscape.com/010EditorWin64Installer17.0.exe'
-  $checksum64 = 'f8553c14b153c34d0cbc559837d4f1df97fcd84d74b8f3900f5c31795c776be5'
+  $url   = 'https://download.sweetscape.com/010EditorWin32Installer17.0.1.exe'
+  $checksum = '35f27034b357f6510476e41383e303495042030ea145a17b60373e2cc9e88167'
+  $url64 = 'https://download.sweetscape.com/010EditorWin64Installer17.0.1.exe'
+  $checksum64 = '9955cc38dfda1e41a40546d7c7ea30ef6cb655f46962f4b19f4550a2e8fce49f'
 
   $packageArgs = @{
     packageName   = ${Env:ChocolateyPackageName}
