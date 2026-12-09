@@ -4,7 +4,7 @@ Import-Module vm.common -Force -DisableNameChecking
 $toolName = 'MFTECmd'
 $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 
-$zipUrl = 'https://download.ericzimmermanstools.com/net9/MFTECmd.zip'
-$zipSha256 = '60AE857A554B830243E38E91FAFDFDF6066F31C703282C5C6F40DAF3B64D3160'
+$zipUrl = 'https://download.ericzimmermanstools.com/net/MFTECmd.zip'
+$zipSha256 = '71449ed16c9c5c048a64f77f53535056fdfa660077be34b1305cce0c58a278c7'
 
 VM-Install-From-Zip $toolName $category $zipUrl -zipSha256 $zipSha256 -consoleApp $true -innerFolder $false
