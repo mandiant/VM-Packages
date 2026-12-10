@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import os
 import re
+import sys
 import time
 import xml.etree.ElementTree as ET
 from enum import IntEnum
@@ -12,13 +13,15 @@ import requests
 headers = {"User-Agent": "FLARE-VM"}
 
 
-def perform_request(url):
+def perform_request(url, extra_headers=None):
     """Performs a GET request, returning the response object on success or None on any failure."""
+    req_headers = headers if not extra_headers else {**headers, **extra_headers}
     try:
         # Requests without headers fail in Cloudtop
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=req_headers)
         if response.ok:
             return response
+        print(f"Request to {url} failed with status {response.status_code}", file=sys.stderr)
         return None
     except Exception:
         # The request could fail for example because of a timeout
@@ -50,9 +53,12 @@ def replace_version(latest_version, nuspec_content):
 
 # Get latest version from GitHub releases
 def get_latest_version(org, project, version):
-    response = perform_request(f"https://api.github.com/repos/{org}/{project}/releases/latest")
+    github_headers = {}
+    github_token = os.environ.get("GITHUB_TOKEN")
+    if github_token:
+        github_headers["Authorization"] = f"Bearer {github_token}"
+    response = perform_request(f"https://api.github.com/repos/{org}/{project}/releases/latest", github_headers)
     if not response:
-        print(f"GitHub API response not ok: {response.status_code}")
         return None
 
     latest_version = response.json()["tag_name"]
