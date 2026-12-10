@@ -1,5 +1,8 @@
 name: Update packages
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
   schedule:
