@@ -135,6 +135,33 @@ function VM-Assert-Path {
     }
 }
 
+# Return $true if $filePath starts with an ELF or Mach-O binary header (non-Windows binary)
+function VM-Test-NonWindowsBinary {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    Param(
+        [Parameter(Mandatory=$true)]
+        [String] $filePath
+    )
+    $bytes = New-Object byte[] 4
+    $stream = [System.IO.File]::OpenRead($filePath)
+    try {
+        $read = $stream.Read($bytes, 0, 4)
+    } finally {
+        $stream.Dispose()
+    }
+    if ($read -lt 4) { return $false }
+
+    $magic = [BitConverter]::ToString($bytes)
+    # ELF (7F-45-4C-46) or Mach-O 32-bit / 64-bit / universal
+    return $magic -in @(
+        '7F-45-4C-46',
+        'FE-ED-FA-CE', 'CE-FA-ED-FE',
+        'FE-ED-FA-CF', 'CF-FA-ED-FE',
+        'CA-FE-BA-BE', 'BE-BA-FE-CA'
+    )
+}
+
 # Raise an exception if the signtool.exe is not found or if the signature of $filePath is invalid
 # vcbuildtools.vm installs signtool.exe
 function VM-Assert-Signature {
@@ -146,9 +173,16 @@ function VM-Assert-Signature {
     $signtoolPath = Get-ChildItem -Path "C:\Program Files*\Windows Kits\10\bin\*\x86\signtool.exe" | Select-Object -Last 1
     if (-Not $signtoolPath) { throw "signtool.exe not found" }
 
-    & $signtoolPath verify /pa /all /tw /q $filePath
-    if ($LASTEXITCODE) {
-        throw "INVALID SIGNATURE: $filePath"
+    $prevErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $signtoolPath verify /pa /all /tw /q $filePath 2>&1
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevErrorActionPreference
+    }
+    if ($exitCode -ne 0) {
+        throw "INVALID SIGNATURE: $filePath ($($output -join ' '))"
     }
 }
 
@@ -460,17 +494,22 @@ function VM-Install-From-Zip {
             # Check signature of all executable files individually
             Get-ChildItem -Path $toolDir -Include *.exe, *.dll, *.msi -Recurse -File -ea 0 | ForEach-Object {
                 $file = $_
-                try {
-                    # Check signature for each file
-                    VM-Assert-Signature $file.FullName
-                } catch {
-                    if ($_.Exception.Message -like "INVALID SIGNATURE*")
-                    {
-                        # Remove the file before re-throwing via VM-Write-Log-Exception
-                        VM-Write-Log "ERROR" "Removing file '$($file.FullName)' due to invalid signature"
-                        Remove-Item $file.FullName -Force -ea 0 | Out-Null
+                if (VM-Test-NonWindowsBinary $file.FullName) {
+                    VM-Write-Log "INFO" "Removing unnecessary non-Windows binary '$($file.FullName)'"
+                    Remove-Item $file.FullName -Force -ea 0 | Out-Null
+                } else {
+                    try {
+                        # Check signature for each file
+                        VM-Assert-Signature $file.FullName
+                    } catch {
+                        if ($_.Exception.Message -like "INVALID SIGNATURE*")
+                        {
+                            # Remove the file before re-throwing via VM-Write-Log-Exception
+                            VM-Write-Log "ERROR" "Removing file '$($file.FullName)' due to invalid signature"
+                            Remove-Item $file.FullName -Force -ea 0 | Out-Null
+                        }
+                        VM-Write-Log-Exception $_
                     }
-                    VM-Write-Log-Exception $_
                 }
             }
         }
@@ -804,17 +843,22 @@ function VM-Install-With-Installer {
             # Check signature of all executable files individually
             Get-ChildItem -path $toolDir -include *.msi, *.exe, *.dll -recurse -File -ea 0 | ForEach-Object {
                 $file = $_
-                try {
-                    # Check signature for each file
-                    VM-Assert-Signature $file.FullName
-                } catch {
-                    if ($_.Exception.Message -like "INVALID SIGNATURE*")
-                    {
-                        # Remove the file before re-throwing via VM-Write-Log-Exception
-                        VM-Write-Log "ERROR" "Removing file '$($file.FullName)' due to invalid signature"
-                        Remove-Item $file.FullName -Force -ea 0 | Out-Null
+                if (VM-Test-NonWindowsBinary $file.FullName) {
+                    VM-Write-Log "INFO" "Removing unnecessary non-Windows binary '$($file.FullName)'"
+                    Remove-Item $file.FullName -Force -ea 0 | Out-Null
+                } else {
+                    try {
+                        # Check signature for each file
+                        VM-Assert-Signature $file.FullName
+                    } catch {
+                        if ($_.Exception.Message -like "INVALID SIGNATURE*")
+                        {
+                            # Remove the file before re-throwing via VM-Write-Log-Exception
+                            VM-Write-Log "ERROR" "Removing file '$($file.FullName)' due to invalid signature"
+                            Remove-Item $file.FullName -Force -ea 0 | Out-Null
+                        }
+                        VM-Write-Log-Exception $_
                     }
-                    VM-Write-Log-Exception $_
                 }
             }
         }
