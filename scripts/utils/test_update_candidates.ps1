@@ -61,7 +61,8 @@ foreach ($package in $packages) {
                 Copy-Item -LiteralPath $installSrc -Destination (Join-Path (Join-Path $pkgTargetDir "tools") "chocolateyinstall.ps1") -Force
             }
 
-            & "$root\scripts\test\test_install.ps1" -max_tries 1 $package *>$null
+            $testInstallScript = Join-Path (Join-Path (Join-Path $root "scripts") "test") "test_install.ps1"
+            & $testInstallScript -max_tries 1 $package *>$null
             $installSucceeded = ($LASTEXITCODE -eq 0)
         } catch {
             $installSucceeded = $false
@@ -74,9 +75,9 @@ foreach ($package in $packages) {
 
         if ($installSucceeded) {
             Write-Host "$package $($entry.version) - SUCCEEDED ($updateType)"
-            $passed.Add([ordered]@{
-                package     = $package
-                update_type = $updateType
+            $passed.Add([PSCustomObject]@{
+                package     = [string]$package
+                update_type = [string]$updateType
             })
             break
         } else {
@@ -85,5 +86,9 @@ foreach ($package in $packages) {
     }
 }
 
-ConvertTo-Json -InputObject @($passed) | Out-File -FilePath $passedFile -Encoding utf8
+if ($passed.Count -eq 0) {
+    "[]" | Out-File -FilePath $passedFile -Encoding utf8
+} else {
+    ConvertTo-Json -InputObject @($passed.ToArray()) | Out-File -FilePath $passedFile -Encoding utf8
+}
 Exit 0
