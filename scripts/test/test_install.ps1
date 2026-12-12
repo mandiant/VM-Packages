@@ -23,12 +23,13 @@ $validExitCodes = @(0, 1605, 1614, 1641, 3010)
 $packages_dir_name = 'packages'
 $built_pkgs_dir_name = 'built_pkgs'
 $result_file = "success_failure.json"
+$pkgNameRegex = '^[a-z0-9]+([._-][a-z0-9]+)*\.vm$'
 
 
 $root = Get-Location
 $built_pkgs_dir = New-Item -ItemType Directory -Force $built_pkgs_dir_name
 # Delete previously built packages to avoid testing old packages
-Remove-Item "$built_pkgs_dir\*" -Force -ea 0  | Out-Null
+Remove-Item "$built_pkgs_dir\*" -Force -ErrorAction SilentlyContinue | Out-Null
 
 $packages_dir = (Get-Item "$packages_dir_name*")[0]
 if ($packages_dir.Extension -eq ".lnk") {
@@ -37,9 +38,16 @@ if ($packages_dir.Extension -eq ".lnk") {
 }
 
 if ($package_names) {
-    $packages = $package_names.Split(" ")
+    $packages = @($package_names -split '\s+' | Where-Object { $_ })
 } else {
-    $packages = Get-ChildItem -Path $packages_dir | Select-Object -ExpandProperty Name
+    $packages = @(Get-ChildItem -Path $packages_dir | Select-Object -ExpandProperty Name)
+}
+
+foreach ($pkg in $packages) {
+    if ($pkg -cnotmatch $pkgNameRegex) {
+        Write-Host -ForegroundColor Red "[ERROR] Invalid package directory name: $pkg"
+        Exit 1
+    }
 }
 
 $isWin2025 = $env:MATRIX_OS -eq "windows-2025"
@@ -51,7 +59,10 @@ foreach ($package in $packages) {
     }
     Set-Location "$packages_dir\$package"
     choco pack -y -out $built_pkgs_dir
-    if ($LASTEXITCODE -ne 0) { Exit 1 } # Abort with the first failing build
+    if ($LASTEXITCODE -ne 0) {
+        Set-Location $root
+        Exit 1
+    }
 }
 
 # Special handling for nodejs.vm on windows-2025
@@ -62,18 +73,23 @@ if ($isWin2025) {
 
     if (Test-Path $nuspec_path) {
         $nuspec_content = Get-Content $nuspec_path
-        # Remove line with id="nodejs"
         $new_content = $nuspec_content | Where-Object { $_ -notmatch 'id="nodejs"' }
 
         $backup_path = "$nuspec_path.bak"
         Copy-Item $nuspec_path $backup_path -Force
-        $new_content | Out-File -FilePath $nuspec_path -Encoding utf8
-
-        Push-Location $nodejs_dir
-        choco pack -y -out $built_pkgs_dir
-        Pop-Location
-
-        Move-Item $backup_path $nuspec_path -Force
+        try {
+            $new_content | Out-File -FilePath $nuspec_path -Encoding utf8
+            Push-Location $nodejs_dir
+            try {
+                choco pack -y -out $built_pkgs_dir
+            } finally {
+                Pop-Location
+            }
+        } finally {
+            if (Test-Path $backup_path) {
+                Move-Item $backup_path $nuspec_path -Force
+            }
+        }
     }
 }
 
@@ -87,10 +103,10 @@ $failures = New-Object Collections.Generic.List[string]
 $failed = 0
 $success = 0
 
-$built_pkgs = Get-ChildItem $built_pkgs_dir | Foreach-Object { ([regex]::match($_.BaseName, '(.*?[.](?:vm)).*').Groups[1].Value) } | Where-Object { $_ -notin $exclude_tests }
+$built_pkgs = Get-ChildItem $built_pkgs_dir | ForEach-Object { ([regex]::match($_.BaseName, '(.*?[.](?:vm)).*').Groups[1].Value) } | Where-Object { $_ -notin $exclude_tests }
 Set-Location $built_pkgs_dir
 foreach ($package in $built_pkgs) {
-
+    $packageFailed = $false
     # We try to install the package several times (with a minute interval) to prevent transient failures
     for ($tries = 1; $tries -le $max_tries; $tries += 1) {
 
@@ -106,9 +122,12 @@ foreach ($package in $built_pkgs) {
         } else {
             Write-Host -ForegroundColor Red "[ERROR] Failed to install $package - Try $tries"
             $failed += 1
-            $failures.Add("`"$package`"")
-            if (-not $all.IsPresent) { break } # Abort with the first failing install
+            $failures.Add($package)
+            $packageFailed = $true
         }
+    }
+    if ($packageFailed -and (-not $all.IsPresent)) {
+        break
     }
 }
 
@@ -119,12 +138,14 @@ Write-Host -ForegroundColor Green "`nSUCCESS:$success"
 Write-Host -ForegroundColor Red "FAILURE:$failed"
 
 Write-Host "`nWriting success/failure/total and failing packages to $result_file"
-$failures_str = ""
-if ($failed -ne 0) {
-    $failures_str =  "`n`t`t$($failures -join ",`n`t`t")`n`t"
+$resultPayload = [ordered]@{
+    success  = $success
+    failure  = $failed
+    total    = $packages.Count
+    failures = @($failures)
 }
-"{`n`t`"success`": $success,`n`t`"failure`": $failed,`n`t`"total`": $($packages.Count),`n`t`"failures`": [$failures_str]`n}" | Out-File -FilePath $result_file
+$resultPayload | ConvertTo-Json | Out-File -FilePath $result_file -Encoding utf8
 
-if ($failed){ Exit 1 }
+if ($failed) { Exit 1 }
 # Return 0 to avoid valid exit codes to fail the test
 Exit 0

@@ -26,6 +26,7 @@ import logging
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 from typing import Dict
@@ -34,11 +35,19 @@ from xml.dom import minidom
 from packaging.version import Version
 
 GIT_EXE = "git"
+PKG_ID_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*\.vm$")
 
 # set log level for debugging here script-wide
 LOG_LEVEL = logging.INFO
 logging.basicConfig(level=LOG_LEVEL)
 logger = logging.getLogger("lint")
+
+
+def get_package_dir_name(path: pathlib.Path):
+    for part in path.parts:
+        if part.endswith(".vm"):
+            return part
+    return None
 
 
 class Lint:
@@ -63,11 +72,17 @@ def run_lints(lints, path):
 
 
 class FileNameNotAllLower(Lint):
-    name = "file name not all lower case"
-    recommendation = "Rename package path using all lower case letters"
+    name = "file name not all lower case or contains invalid characters"
+    recommendation = "Rename package path using only lowercase letters, digits, '.', '_', or '-'"
 
     def check(self, path):
-        return not path.name.islower()
+        if not path.name.islower():
+            return True
+        if path.name.endswith(".vm") and not PKG_ID_RE.fullmatch(path.name):
+            return True
+        if path.name.endswith(".nuspec") and not PKG_ID_RE.fullmatch(path.name[: -len(".nuspec")]):
+            return True
+        return False
 
 
 PATH_LINTS = (FileNameNotAllLower(),)
@@ -86,6 +101,19 @@ def run_cmd(cmd):
     logger.debug("cmd out: %s", out)
     logger.debug("cmd err: %s", err)
     return out
+
+
+class InvalidPackageId(Lint):
+    name = "package ID contains invalid characters"
+    recommendation = "Use only lowercase letters, digits, and single internal '.', '_', or '-' ending in '.vm'"
+
+    def check(self, path):
+        dom = minidom.parse(str(path))
+        pkg_id_nodes = dom.getElementsByTagName("id")
+        if not pkg_id_nodes or not pkg_id_nodes[0].firstChild:
+            return True
+        pkg_id = pkg_id_nodes[0].firstChild.data
+        return not PKG_ID_RE.fullmatch(pkg_id)
 
 
 class InvalidDescriptionLength(Lint):
@@ -138,17 +166,11 @@ class VersionFormatIncorrect(Lint):
         metadata = dom.getElementsByTagName("metadata")[0]
 
         version = metadata.getElementsByTagName("version")[0]
-        version = version.firstChild.data.split(".")
-        if len(version) > 4:
-            print(f"{path} more than four version segments: {version}")
+        version_str = version.firstChild.data
+        if not re.fullmatch(r"\d+(?:\.\d+){0,3}", version_str):
+            print(f"{path} invalid version format: {version_str}")
             return True
-
-        for seg in version:
-            try:
-                int(seg)
-            except ValueError:
-                print(f"version part '{seg}' is not a number")
-                return True
+        version = version_str.split(".")
 
         if len(version) == 4:
             try:
@@ -193,15 +215,9 @@ class VersionNotIncreased(Lint):
 
     source = "https://www.myget.org/F/vm-packages/api/v2"
 
-    # The head ref or source branch of the pull request in a workflow run.
-    # This property is only set when the event that triggers a workflow run
-    # is either pull_request or pull_request_target. For example, feature-branch-1.
     GITHUB_REF = os.getenv("GITHUB_REF")
     if not GITHUB_REF:
         GITHUB_REF = run_cmd(f"{GIT_EXE} rev-parse --abbrev-ref HEAD")
-    # The name of the base ref or target branch of the pull request in a workflow run.
-    # This is only set when the event that triggers a workflow run is either pull_request or pull_request_target.
-    # For example, main.
     GITHUB_BASE_REF = os.getenv("GITHUB_BASE_REF")
     if not GITHUB_BASE_REF:
         # assume main
@@ -222,22 +238,26 @@ class VersionNotIncreased(Lint):
     logger.debug("others: %s", others)
 
     def __get_remote_version(self, package_name):
-        stream = os.popen(f"powershell.exe choco find -er {package_name} -s {self.source}")
-        output = stream.read()
-        m = re.search(rf"^{package_name}\|(?P<version>.+)", output, re.M)
+        if not PKG_ID_RE.fullmatch(package_name):
+            raise ValueError(f"Invalid package ID: {package_name!r}")
+        choco_bin = shutil.which("choco.exe") or shutil.which("choco") or "choco"
+        try:
+            res = subprocess.run(
+                [choco_bin, "find", "-er", package_name, "-s", self.source],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return None
+        m = re.search(rf"^{re.escape(package_name)}\|(?P<version>.+)", res.stdout, re.M)
         if not m:
             return None
-        return m.group("version")
+        return m.group("version").strip()
 
     def check(self, path):
-        package_path = None
-        for part in path.parts:
-            if part.endswith(".vm"):
-                # find package path, only want to check exact path, i.e., `/<package>/`
-                # note: git appears to return slash (/) separated paths on Windows and Linux
-                # working around this here via pathlib
-                package_path = f"{part}"
-                break
+        package_path = get_package_dir_name(path)
 
         if package_path is None:
             logger.error("could not find package path <package.vm> in %s", path)
@@ -255,6 +275,8 @@ class VersionNotIncreased(Lint):
         local_version = metadata.getElementsByTagName("version")[0].firstChild.data
 
         package_id = metadata.getElementsByTagName("id")[0].firstChild.data
+        if not PKG_ID_RE.fullmatch(package_id):
+            return True
         remote_version = self.__get_remote_version(package_id)
         # Package not found in MyGet, the local version is the first version of the package
         if not remote_version:
@@ -273,7 +295,7 @@ class DoesNotListDependencyCommonVm(Lint):
     recommendation = "add the common.vm dependency"
 
     def check(self, path):
-        if "common.vm" in str(path):
+        if get_package_dir_name(path) == "common.vm":
             return False
 
         dom = minidom.parse(str(path))
@@ -318,14 +340,14 @@ class UsesInvalidCategory(Lint):
     # The common.vm, debloat.vm, and installer.vm packages are special as they
     # assist with the installation and allow to share code between packages.
     # They do not install any tool and consequently don't have a category.
-    EXCLUSIONS = [
+    EXCLUSIONS = {
         "common.vm",
         "debloat.vm",
         "installer.vm",
-    ]
+    }
     root_path = os.path.abspath(os.path.join(__file__, "../../.."))
     categories_txt = os.path.join(root_path, "categories.txt")
-    with open(categories_txt) as file:
+    with open(categories_txt, encoding="utf-8") as file:
         CATEGORIES = [line.rstrip() for line in file]
         logger.debug(CATEGORIES)
 
@@ -333,19 +355,19 @@ class UsesInvalidCategory(Lint):
     recommendation = f"use a category from {categories_txt} between <tags> and </tags>"
 
     def check(self, path):
-        if any([exclusion in str(path) for exclusion in self.EXCLUSIONS]):
+        if get_package_dir_name(path) in self.EXCLUSIONS:
             return False
 
-        # utf-8-sig ignores BOM
-        file_content = open(path, "r", encoding="utf-8-sig").read()
-
-        match = re.search(r"<tags>(?P<category>[\w ]+)<\/tags>", file_content)
-        if not match or match.group("category") not in self.CATEGORIES:
+        dom = minidom.parse(str(path))
+        tags = dom.getElementsByTagName("tags")
+        if not tags or not tags[0].firstChild:
             return True
-        return False
+        category = tags[0].firstChild.data
+        return category not in self.CATEGORIES
 
 
 NUSPEC_LINTS = (
+    InvalidPackageId(),
     IncludesRequiredFieldsOnly(),
     VersionFormatIncorrect(),
     VersionNotIncreased(),
@@ -367,7 +389,7 @@ class MissesImportCommonVm(Lint):
     recommendation = f"add `{IMPORT_LINE}` to script"
 
     def check(self, path):
-        if "common.vm" in str(path):
+        if get_package_dir_name(path) == "common.vm":
             return False
 
         # utf-8-sig ignores BOM
@@ -378,56 +400,66 @@ class MissesImportCommonVm(Lint):
 
 
 class FirstLineDoesNotSetErrorAction(Lint):
-    EXCLUSIONS = ["libraries.python2.vm", "libraries.python3.vm", "installer.vm"]
+    EXCLUSIONS = {"libraries.python2.vm", "libraries.python3.vm", "installer.vm"}
     FIRST_LINE = "$ErrorActionPreference = 'Stop'"
     name = "first line must set error handling to stop"
     recommendation = f"add `{FIRST_LINE}` to the file"
 
     def check(self, path):
-        if any([exclusion in str(path) for exclusion in self.EXCLUSIONS]):
+        if get_package_dir_name(path) in self.EXCLUSIONS:
             return False
 
         # utf-8-sig ignores BOM
         with open(path, "r", encoding="utf-8-sig") as f:
             lines = f.read().splitlines()
 
-        return not self.FIRST_LINE == lines[0]
+        return not lines or not self.FIRST_LINE == lines[0]
 
 
 class UsesCategoryFromNuspec(Lint):
     # Some packages don't have a category (we don't create a link in the tools directory)
-    EXCLUSIONS = [
-        ".dbgchild.vm",
-        ".ollydumpex.vm",
-        ".scyllahide.vm",
+    EXACT_EXCLUSIONS = {
+        "chrome.extensions.vm",
         "common.vm",
         "debloat.vm",
         "dokan.vm",
         "googlechrome.vm",
-        "ida.plugin",
         "installer.vm",
+        "keystone.vm",
         "libraries.python2.vm",
         "libraries.python3.vm",
-        "notepadpp.plugin.",
         "npcap.vm",
         "openjdk.vm",
         "pdbs.pdbresym.vm",
         "python3.vm",
-        "x64dbgpy.vm",
+        "x64dbg.plugin.x64dbgpy.vm",
+    }
+    PREFIX_EXCLUSIONS = (
+        "ida.plugin.",
+        "notepadpp.plugin.",
         "vscode.extension.",
-        "chrome.extensions.vm",
-        "keystone.vm",
-    ]
+    )
+    SUFFIX_EXCLUSIONS = (
+        ".dbgchild.vm",
+        ".ollydumpex.vm",
+        ".scyllahide.vm",
+    )
 
     name = "Doesn't use the function VM-Get-Category"
     recommendation = "Set '$category = VM-Get-Category($MyInvocation.MyCommand.Definition)'"
 
     def check(self, path):
-        if any([exclusion in str(path) for exclusion in self.EXCLUSIONS]):
+        pkg_dir = get_package_dir_name(path) or ""
+        if (
+            pkg_dir in self.EXACT_EXCLUSIONS
+            or pkg_dir.startswith(self.PREFIX_EXCLUSIONS)
+            or pkg_dir.endswith(self.SUFFIX_EXCLUSIONS)
+        ):
             return False
 
         # utf-8-sig ignores BOM
-        file_content = open(path, "r", encoding="utf-8-sig").read()
+        with open(path, "r", encoding="utf-8-sig") as f:
+            file_content = f.read()
 
         pattern = re.escape("$category = VM-Get-Category($MyInvocation.MyCommand.Definition)")
         match = re.search(pattern, file_content)
@@ -456,7 +488,6 @@ def lint_uninstall(path):
 def lint(path) -> Dict[str, list]:
     ret = {}
     for root, dirs, files in os.walk(path):
-
         # lint path name of empty directories
         ret[root] = lint_path(pathlib.Path(root))
 
@@ -487,7 +518,7 @@ def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
 
-    parser = argparse.ArgumentParser(description="Lint packages.")
+    parser = argparse.ArgumentParser(description="Lint packages.", allow_abbrev=False)
     parser.add_argument("packages", type=str, help="Path to packages")
     args = parser.parse_args(args=argv)
 

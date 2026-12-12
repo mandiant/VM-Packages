@@ -1,9 +1,13 @@
 import argparse
+import datetime
 import logging
 import os
+import re
 import sys
 import textwrap
 import time
+from urllib.parse import urlparse
+from xml.sax.saxutils import escape as xml_escape
 
 # Set up logger
 logging.basicConfig(
@@ -16,8 +20,146 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
 root_path = os.path.abspath(os.path.join(__file__, "../../.."))
-with open(f"{root_path}/categories.txt") as file:
+with open(f"{root_path}/categories.txt", encoding="utf-8") as file:
     CATEGORIES = [line.rstrip() for line in file]
+
+PKG_NAME_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
+VERSION_RE = re.compile(r"^\d+(?:\.\d+){0,3}$")
+SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+NODE_TOOL_RE = re.compile(r"^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
+PIP_TOOL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
+IDA_TOOL_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+WINDOWS_FORBIDDEN_CHARS = set('<>:"|?*')
+RESERVED_PACKAGE_NAMES = {"update"}
+RESERVED_BINARY_STEMS = {
+    "7z",
+    "choco",
+    "cmd",
+    "explorer",
+    "git",
+    "mshta",
+    "node",
+    "npm",
+    "powershell",
+    "pwsh",
+    "py",
+    "python",
+    "regsvr32",
+    "rundll32",
+    "shimgen",
+}
+
+
+def ps_quote_escape(value):
+    return value.replace("'", "''")
+
+
+def xml_field_escape(value):
+    return xml_escape(value, {'"': "&quot;", "'": "&apos;"})
+
+
+def reject_control_chars(value, field_name):
+    if CONTROL_CHARS_RE.search(value):
+        raise ValueError(f"'{field_name}' must not contain control characters or newlines")
+
+
+def validate_relative_win_path(value, field_name):
+    reject_control_chars(value, field_name)
+    if ":" in value or value.startswith(("/", "\\")):
+        raise ValueError(f"'{field_name}' must be a relative path")
+    parts = [p for p in re.split(r"[\\/]+", value) if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise ValueError(f"'{field_name}' contains invalid path segments")
+    if any(c in WINDOWS_FORBIDDEN_CHARS for c in value):
+        raise ValueError(f"'{field_name}' contains invalid Windows filename characters")
+
+
+def validate_template_inputs(pkg_type, kwargs):
+    for key, val in kwargs.items():
+        if isinstance(val, str):
+            reject_control_chars(val, key)
+
+    pkg_name = kwargs.get("pkg_name", "")
+    if not PKG_NAME_RE.fullmatch(pkg_name) or pkg_name in RESERVED_PACKAGE_NAMES:
+        raise ValueError(f"Invalid pkg_name: {pkg_name!r}")
+
+    version = kwargs.get("version", "")
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"Invalid version: {version!r}")
+    segments = version.split(".")
+    if len(segments) == 4:
+        try:
+            datetime.datetime.strptime(segments[3], "%Y%m%d")
+        except ValueError as exc:
+            raise ValueError(f"Fourth version segment must be YYYYMMDD: {version!r}") from exc
+
+    authors = kwargs.get("authors", "").strip()
+    if not authors:
+        raise ValueError("'authors' must not be empty")
+
+    description = kwargs.get("description", "").strip()
+    if not description or len(description) > 175:
+        raise ValueError("'description' must be between 1 and 175 characters")
+
+    category = kwargs.get("category", "")
+    if category not in CATEGORIES:
+        raise ValueError(f"Invalid category: {category!r}")
+
+    tool_name = kwargs.get("tool_name", "")
+    if not tool_name:
+        raise ValueError("'tool_name' must not be empty")
+    tool_stem = os.path.splitext(os.path.basename(tool_name))[0].lower()
+    if tool_stem in RESERVED_BINARY_STEMS:
+        raise ValueError(f"Reserved tool_name is not allowed: {tool_name!r}")
+
+    if pkg_type == "NODE":
+        if not NODE_TOOL_RE.fullmatch(tool_name):
+            raise ValueError(f"Invalid npm package tool_name: {tool_name!r}")
+    elif pkg_type == "PIP":
+        if not PIP_TOOL_RE.fullmatch(tool_name):
+            raise ValueError(f"Invalid pip package tool_name: {tool_name!r}")
+    elif pkg_type == "IDA_PLUGIN":
+        if not IDA_TOOL_RE.fullmatch(tool_name) or ".." in tool_name:
+            raise ValueError(f"Invalid IDA plugin tool_name: {tool_name!r}")
+    else:
+        if any(sep in tool_name for sep in ("/", "\\")) or ".." in tool_name:
+            raise ValueError(f"'tool_name' must not contain path separators or '..': {tool_name!r}")
+        if any(c in WINDOWS_FORBIDDEN_CHARS for c in tool_name):
+            raise ValueError(f"'tool_name' contains invalid filename characters: {tool_name!r}")
+
+    required_args = set(TYPES[pkg_type]["arguments"])
+
+    target_url = kwargs.get("target_url", "")
+    if "target_url" in required_args or target_url:
+        if any(c in target_url for c in (" ", "\t", "'", '"', "`")):
+            raise ValueError("'target_url' contains forbidden quote or whitespace characters")
+        parsed = urlparse(target_url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("'target_url' must be a valid https:// URL")
+
+    target_hash = kwargs.get("target_hash", "")
+    if "target_hash" in required_args or target_hash:
+        if not SHA256_RE.fullmatch(target_hash):
+            raise ValueError("'target_hash' must be a 64-character hexadecimal SHA256 digest")
+
+    target_file = kwargs.get("target_file", "")
+    if "target_file" in required_args or target_file:
+        validate_relative_win_path(target_file, "target_file")
+
+    shim_path = kwargs.get("shim_path", "")
+    if "shim_path" in required_args or shim_path:
+        validate_relative_win_path(shim_path, "shim_path")
+
+    dependency = kwargs.get("dependency", "")
+    if "dependency" in required_args or dependency:
+        if not PKG_NAME_RE.fullmatch(dependency):
+            raise ValueError(f"Invalid dependency ID: {dependency!r}")
+
+    for bool_field in ("console_app", "inner_folder"):
+        val = kwargs.get(bool_field, "")
+        if val and val not in ("false", "true"):
+            raise ValueError(f"'{bool_field}' must be 'false' or 'true'")
 
 
 # If the dependency/tool's version uses the 4th segment, update the package's
@@ -303,6 +445,7 @@ def create_zip_exe_template(packages_path, **kwargs):
         console_app=kwargs.get("console_app"),
         inner_folder=kwargs.get("inner_folder"),
         arguments=kwargs.get("arguments"),
+        disallow_existing=kwargs.get("disallow_existing", False),
     )
 
 
@@ -320,6 +463,7 @@ def create_installer_exe_template(packages_path, **kwargs):
         target_url=kwargs.get("target_url"),
         target_hash=kwargs.get("target_hash"),
         target_file=kwargs.get("target_file"),
+        disallow_existing=kwargs.get("disallow_existing", False),
     )
 
 
@@ -335,6 +479,7 @@ def create_node_template(packages_path, **kwargs):
         tool_name=kwargs.get("tool_name"),
         category=kwargs.get("category"),
         arguments=kwargs.get("arguments"),
+        disallow_existing=kwargs.get("disallow_existing", False),
     )
 
 
@@ -352,6 +497,7 @@ def create_metapackage_template(packages_path, **kwargs):
         category=kwargs.get("category"),
         dependency=kwargs.get("dependency"),
         shim_path=kwargs.get("shim_path"),
+        disallow_existing=kwargs.get("disallow_existing", False),
     )
 
 
@@ -369,6 +515,7 @@ def create_single_exe_template(packages_path, **kwargs):
         target_url=kwargs.get("target_url"),
         target_hash=kwargs.get("target_hash"),
         console_app=kwargs.get("console_app"),
+        disallow_existing=kwargs.get("disallow_existing", False),
     )
 
 
@@ -384,6 +531,7 @@ def create_single_ps1_template(packages_path, **kwargs):
         category=kwargs.get("category"),
         target_url=kwargs.get("target_url"),
         target_hash=kwargs.get("target_hash"),
+        disallow_existing=kwargs.get("disallow_existing", False),
     )
 
 
@@ -397,8 +545,10 @@ def create_ida_plugin_template(packages_path, **kwargs):
         authors=kwargs.get("authors"),
         description=kwargs.get("description"),
         tool_name=kwargs.get("tool_name"),
+        category=kwargs.get("category") or "IDA Plugins",
         target_url=kwargs.get("target_url"),
         target_hash=kwargs.get("target_hash"),
+        disallow_existing=kwargs.get("disallow_existing", False),
     )
 
 
@@ -415,6 +565,7 @@ def create_pip_template(packages_path, **kwargs):
         tool_name=kwargs.get("tool_name"),
         category=kwargs.get("category"),
         arguments=kwargs.get("arguments"),
+        disallow_existing=kwargs.get("disallow_existing", False),
     )
 
 
@@ -434,11 +585,20 @@ def create_template(
     target_file="",
     shim_path="",
     dependency="",
-    console_app="",
-    inner_folder="",
+    console_app="false",
+    inner_folder="false",
     arguments="",
+    disallow_existing=False,
 ):
+    real_packages_root = os.path.realpath(packages_path)
     pkg_path = os.path.join(packages_path, f"{pkg_name}.vm")
+    real_pkg_path = os.path.realpath(pkg_path)
+    if os.path.dirname(real_pkg_path) != real_packages_root:
+        raise ValueError(f"Package path escapes packages directory: {pkg_name!r}")
+
+    if disallow_existing and os.path.exists(real_pkg_path):
+        raise FileExistsError(f"Package directory already exists: {pkg_path}")
+
     try:
         os.makedirs(pkg_path)
     except FileExistsError:
@@ -450,36 +610,40 @@ def create_template(
     except FileExistsError:
         logger.debug(f"Directory already exists: {tools_path}")
 
-    with open(os.path.join(pkg_path, NUSPEC_TEMPLATE_NAME.format(pkg_name)), "w") as f:
+    resolved_version = package_version(version) or "0.0.0"
+    with open(os.path.join(pkg_path, NUSPEC_TEMPLATE_NAME.format(pkg_name)), "w", encoding="utf-8") as f:
         f.write(
             nuspec_template.format(
-                pkg_name=pkg_name,
-                version=package_version(version) or "0.0.0",
-                authors=authors,
-                description=description,
-                dependency=dependency,
-                dependency_version=version,
-                category=category,
+                pkg_name=xml_field_escape(pkg_name),
+                version=xml_field_escape(resolved_version),
+                authors=xml_field_escape(authors),
+                description=xml_field_escape(description),
+                dependency=xml_field_escape(dependency),
+                dependency_version=xml_field_escape(version),
+                category=xml_field_escape(category),
             )
         )
 
-    with open(os.path.join(tools_path, INSTALL_TEMPLATE_NAME), "w") as f:
+    safe_console_app = console_app if console_app in ("false", "true") else "false"
+    safe_inner_folder = inner_folder if inner_folder in ("false", "true") else "false"
+
+    with open(os.path.join(tools_path, INSTALL_TEMPLATE_NAME), "w", encoding="utf-8") as f:
         f.write(
             template.format(
-                tool_name=tool_name,
-                version=version,
-                arguments=arguments,
-                target_url=target_url,
-                target_hash=target_hash,
-                target_file=target_file,
-                shim_path=shim_path,
-                console_app=console_app,
-                inner_folder=inner_folder,
+                tool_name=ps_quote_escape(tool_name),
+                version=ps_quote_escape(version),
+                arguments=ps_quote_escape(arguments),
+                target_url=ps_quote_escape(target_url),
+                target_hash=ps_quote_escape(target_hash),
+                target_file=ps_quote_escape(target_file),
+                shim_path=ps_quote_escape(shim_path),
+                console_app=safe_console_app,
+                inner_folder=safe_inner_folder,
             )
         )
 
-    with open(os.path.join(tools_path, UNINSTALL_TEMPLATE_NAME), "w") as f:
-        f.write(uninstall_template.format(tool_name=tool_name))
+    with open(os.path.join(tools_path, UNINSTALL_TEMPLATE_NAME), "w", encoding="utf-8") as f:
+        f.write(uninstall_template.format(tool_name=ps_quote_escape(tool_name)))
 
 
 def get_script_directory():
@@ -548,7 +712,6 @@ TYPES = {
             "description",
             "tool_name",
             "category",
-            "arguments",
         ],
     },
     "SINGLE_EXE": {
@@ -565,7 +728,6 @@ TYPES = {
             "target_url",
             "target_hash",
             "console_app",
-            "arguments",
         ],
     },
     "SINGLE_PS1": {
@@ -609,7 +771,6 @@ TYPES = {
             "description",
             "tool_name",
             "category",
-            "arguments",
         ],
     },
 }
@@ -628,10 +789,10 @@ def have_all_required_args(type_, args):
     typ = TYPES.get(type_)
     required_args = typ["arguments"]
     for required_arg in required_args:
-        if args.get(required_arg) is None:
-            print(f"{type_}: {typ['doc']}, e.g., {typ['example']}")
-            print(f" missing argument: {required_arg}")
-            print(f" requires: {', '.join(required_args)}")
+        if not args.get(required_arg):
+            print(f"{type_}: {typ['doc']}, e.g., {typ['example']}", file=sys.stderr)
+            print(f" missing argument: {required_arg}", file=sys.stderr)
+            print(f" requires: {', '.join(required_args)}", file=sys.stderr)
             return False
     return True
 
@@ -660,6 +821,7 @@ def main(argv=None):
         description="A CLI tool to create package templates.",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--type",
@@ -673,6 +835,11 @@ def main(argv=None):
         "--raw", action="store_true", help="Create package files like .nuspec with raw placeholder data"
     )
     parser.add_argument(
+        "--disallow_existing",
+        action="store_true",
+        help="Fail if the target package directory already exists",
+    )
+    parser.add_argument(
         "--pkg_name", type=str.lower, default="", help="Package name without suffix (i.e., no '.vm' needed)"
     )
     parser.add_argument("--version", type=str, default="", help="Tool's version number")
@@ -683,7 +850,7 @@ def main(argv=None):
         default="",
         help="Name of tool (usually the file name with the '.exe') or plugin (the .py or .dll plugin file)",
     )
-    parser.add_argument("--category", type=str, default="", choices=CATEGORIES, help="Category for tool")
+    parser.add_argument("--category", type=str, default="", choices=[""] + CATEGORIES, help="Category for tool")
     parser.add_argument("--description", type=str, default="", help="Description for tool")
     parser.add_argument("--dependency", type=str, default="", help="Metapackage dependency")
     parser.add_argument("--target_url", type=str, default="", help="URL to target file (zip or executable)")
@@ -695,7 +862,10 @@ def main(argv=None):
         type=str,
         default="false",
         choices=["false", "true"],
-        help="The tool is a console application, the shortcut should run it with `cmd /K $toolPath --help` to be able to see the output.",
+        help=(
+            "The tool is a console application, the shortcut should run it with "
+            "`cmd /K $toolPath --help` to be able to see the output."
+        ),
     )
     parser.add_argument(
         "--inner_folder",
@@ -716,23 +886,35 @@ def main(argv=None):
             print(f"{k.ljust(15)} {t['doc'].ljust(62)} {t['example']}")
         return 0
 
+    if args.type == "IDA_PLUGIN" and not args.category:
+        args.category = "IDA Plugins"
+
     if args.raw:
         args = set_placeholder_data(args)
-    elif not have_all_required_args(args.type, args.__dict__):
-        return -1
+    else:
+        if not have_all_required_args(args.type, args.__dict__):
+            return 2
+        try:
+            validate_template_inputs(args.type, vars(args))
+        except ValueError as exc:
+            logger.error("Validation error: %s", exc)
+            return 2
 
     root_dir = os.path.dirname(os.path.dirname(get_script_directory()))
     packages_path = os.path.join(root_dir, "packages")
 
     create_type_template_cb = TYPES.get(args.type)["cb"]
-
-    # remove type before passing to template create function
+    pkg_type = args.type
     del args.type
 
-    create_type_template_cb(packages_path, **vars(args))
+    try:
+        create_type_template_cb(packages_path, **vars(args))
+    except (ValueError, FileExistsError) as exc:
+        logger.error("Failed to create %s package template: %s", pkg_type, exc)
+        return 2
 
     return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
