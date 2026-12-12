@@ -1,6 +1,9 @@
 import json
 import os
+import re
 import sys
+
+PKG_ID_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*\.vm$")
 
 
 def split_list(lst, n):
@@ -19,7 +22,7 @@ def main():
         sys.exit(1)
 
     packages = [
-        d for d in os.listdir(packages_dir) if os.path.isdir(os.path.join(packages_dir, d)) and d.endswith(".vm")
+        d for d in os.listdir(packages_dir) if os.path.isdir(os.path.join(packages_dir, d)) and PKG_ID_RE.fullmatch(d)
     ]
     packages.sort()
 

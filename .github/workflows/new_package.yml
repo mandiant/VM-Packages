@@ -1,58 +1,111 @@
 name: New package
 
+permissions:
+  contents: read
+
 on:
   issues:
     types: labeled
 
 jobs:
-  create-package:
-    runs-on: windows-2022
+  validate-and-unlabel:
+    runs-on: ubuntu-24.04
     if: github.event.label.name == 'send PR'
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Remove 'send PR' label
-        uses: actions-ecosystem/action-remove-labels@2ce5d41b4b6aa8503e285553f75ed56e0a40bae0 # v1.3.0
-        with:
-          labels: send PR
-          github_token: ${{ secrets.REPO_TOKEN }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: gh issue edit "$ISSUE_NUMBER" --remove-label "send PR"
       - name: Checkout code
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Parse issue
-        uses: stefanbuck/github-issue-parser@1e5bdee70d4b3e066a33aa0669ab782943825f94 # v3.1.0
+        uses: stefanbuck/github-issue-parser@cb6e97157cbf851e3a393ff8d57c93a484cc323f # v3.2.5
         id: issue-parser
         with:
           template-path: .github/ISSUE_TEMPLATE/new_package.yml
-      - name: Write issue JSON string to tmp file
-        run: |
-          echo $env:JSON_STRING > pkg.json
-          cat pkg.json
+      - name: Validate package template inputs
         env:
           JSON_STRING: ${{ steps.issue-parser.outputs.jsonString }}
-      - name: Create package
+          LC_ALL: C
         run: |
-          # The Python script prints the package name so that we can add it to GITHUB_ENV
-          $pkg_name = $(python scripts/utils/create_package_template_from_json.py --json_file pkg.json)
-          echo "pkg_name=$pkg_name" >> $env:GITHUB_ENV
-      - name: Build and test new package
-        id: test
-        run: scripts/test/test_install.ps1 "$env:pkg_name.vm"
-      - name: Upload logs to artifacts
-        uses: ./.github/actions/upload-logs
-        if: always()
-      - name: Create Pull Request
-        uses: peter-evans/create-pull-request@a4f52f8033a6168103c2538976c07b467e8163bc # v6.0.1
-        if: steps.test.outcome == 'success'
-        with:
-          title: ':robot: Add ${{env.pkg_name}}.vm'
-          body: |
-            Automated package creation from ${{github.event.issue.html_url}} by [new_package.yml](https://github.com/mandiant/VM-Packages/blob/main/.github/workflows/new_package.yml). :rocket:
+          set -euo pipefail
+          printf '%s' "$JSON_STRING" > pkg.json
+          pkg_name="$(python3 scripts/utils/create_package_template_from_json.py --json_file pkg.json)"
+          rm -f pkg.json
+          if [[ ! "$pkg_name" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo "Invalid pkg_name" >&2
+            exit 1
+          fi
 
-            Closes ${{github.event.issue.html_url}}.
-          add-paths: packages/*
-          commit-message: 'Add ${{env.pkg_name}}.vm'
-          branch: package-${{env.pkg_name}}
+  create-pr:
+    runs-on: ubuntu-24.04
+    needs: [validate-and-unlabel]
+    environment: pr-automation
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Parse issue
+        uses: stefanbuck/github-issue-parser@cb6e97157cbf851e3a393ff8d57c93a484cc323f # v3.2.5
+        id: issue-parser
+        with:
+          template-path: .github/ISSUE_TEMPLATE/new_package.yml
+      - name: Generate validated static package files
+        id: create
+        env:
+          JSON_STRING: ${{ steps.issue-parser.outputs.jsonString }}
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          printf '%s' "$JSON_STRING" > pkg.json
+          pkg_name="$(python3 scripts/utils/create_package_template_from_json.py --json_file pkg.json)"
+          rm -f pkg.json
+          if [[ ! "$pkg_name" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo "Invalid pkg_name" >&2
+            exit 1
+          fi
+          echo "pkg_name=$pkg_name" >> "$GITHUB_OUTPUT"
+      - name: Check GitHub App configuration
+        id: app-check
+        env:
+          HAS_APP: ${{ secrets.APP_ID != '' }}
+        run: echo "use_app=$HAS_APP" >> "$GITHUB_OUTPUT"
+      - name: Mint ephemeral GitHub App token
+        id: app-token
+        if: steps.app-check.outputs.use_app == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Create Draft Pull Request
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          title: ':robot: Add ${{ steps.create.outputs.pkg_name }}.vm'
+          body: |
+            Automated package creation from ${{ github.event.issue.html_url }} by [new_package.yml](https://github.com/mandiant/VM-Packages/blob/main/.github/workflows/new_package.yml). :rocket:
+
+            > **Security review note:** Issue last updated at `${{ github.event.issue.updated_at }}`. Verify all URLs, hashes, and install commands in the diff before marking ready for review.
+
+            Closes ${{ github.event.issue.html_url }}.
+          add-paths: packages/${{ steps.create.outputs.pkg_name }}.vm
+          commit-message: 'Add ${{ steps.create.outputs.pkg_name }}.vm'
+          branch: new-package/${{ steps.create.outputs.pkg_name }}
+          base: main
           committer: vm-packages <vm-packages@google.com>
           author: vm-packages <vm-packages@google.com>
           labels: ":new: package"
-          # GH actions can not trigger other GH actions,
-          # use a Personal Access Token to trigger the CI workflow in the created PR
-          token: ${{ secrets.REPO_TOKEN }}
+          draft: true
+          # Uses the GitHub App token (preferred, auto-revoked) or falls back to a scoped PR_TOKEN PAT
+          token: ${{ steps.app-token.outputs.token || secrets.PR_TOKEN }}

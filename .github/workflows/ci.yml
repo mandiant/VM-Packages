@@ -1,5 +1,8 @@
 name: Test & Push
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main ]
@@ -11,10 +14,11 @@ jobs:
     runs-on: windows-2022
     steps:
       - name: Checkout code
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # fetch all history for all branches
           fetch-depth: 0
+          persist-credentials: false
       - name: Install dependencies
         run: pip install black==25.* isort==6.* flake8==7.*
       # Different line limits: Black/isort (120), Flake8 (150).
@@ -27,14 +31,14 @@ jobs:
         run: isort --check --diff --profile black --line-length=120 .
       - name: Check issue template package categories
         run: |
-          Install-Module powershell-yaml -Force
-          $categories = Get-Content -Path categories.txt | Where-Object { $_ -ne "IDA plugins" }
+          Install-Module powershell-yaml -RequiredVersion 0.4.12 -Force
+          $categories = Get-Content -Path categories.txt | Where-Object { $_ -ne "IDA Plugins" }
           $issueTemplates = Get-ChildItem -Path .github/ISSUE_TEMPLATE -Filter new_*package.yml
 
           foreach ($issueTemplate in $issueTemplates) {
               $template = Get-Content -Path $issueTemplate.FullName -Raw | ConvertFrom-Yaml
               $category = $template.body | Where-Object { $_.id -eq "category" }
-              $options = $category.attributes.options | Where-Object { $_ -ne $null }
+              $options = $category.attributes.options | Where-Object { $null -ne $_ }
               if (!$options -or (Compare-Object -ReferenceObject $categories -DifferenceObject $options)) {
                   echo "Issue template $($issueTemplate.Name) supported package categories are not updated"
                   exit(1)
@@ -47,6 +51,8 @@ jobs:
       - name: Run lint.ps1
         run: scripts/test/lint.ps1
 
+  # Job ID kept as `test_upload` so existing required status checks on `main`
+  # (`test_upload (windows-2022)` and `test_upload (windows-2025)`) continue matching.
   test_upload:
     runs-on: ${{ matrix.os }}
     needs: [lint]
@@ -56,36 +62,82 @@ jobs:
         os: [windows-2022, windows-2025]
     steps:
       - name: Checkout code
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Get changed files
         id: files
         uses: Ana06/get-changed-files@25f79e676e7ea1868813e21465014798211fad8c # v2.3.0
         with:
-          filter: '*.nuspec'
+          filter: 'packages/*/*.nuspec'
       - name: Build and test all modified packages
         id: test
         # It runs only if there are modified files
         if: steps.files.outputs.added_modified_renamed != ''
         env:
           MATRIX_OS: ${{ matrix.os }}
+          CHANGED_FILES: ${{ steps.files.outputs.added_modified_renamed }}
         run: |
-          $os = "${{ matrix.os }}"
-          $packages = "${{ steps.files.outputs.added_modified_renamed }}".Split(" ") | Foreach-Object { (Get-Item $_).Directory.Name }
-          $packages = ("common.vm " + $packages -join " ").Trim()
+          $pkgList = foreach ($file in ($env:CHANGED_FILES -split '\s+' | Where-Object { $_ })) {
+              $dirName = (Get-Item -LiteralPath $file).Directory.Name
+              if ($dirName -cnotmatch '^[a-z0-9]+([._-][a-z0-9]+)*\.vm$') {
+                  throw "Invalid package directory name: $dirName"
+              }
+              $dirName
+          }
+          $packages = (@("common.vm") + @($pkgList) | Select-Object -Unique) -join " "
           scripts/test/test_install.ps1 "$packages"
       - name: Upload logs to artifacts
         uses: ./.github/actions/upload-logs
         if: always()
         with:
           os: ${{ matrix.os }}
-      - name: Push all built packages to MyGet
-        # Only push packages if they were built (not if testing was skipped)
-        # and only with one version of Windows
-        if: steps.test.outcome == 'success' && github.event_name == 'push' && matrix.os == 'windows-2022'
-        run: |
-          $built_pkgs = Get-ChildItem built_pkgs
-          Set-Location built_pkgs
 
-          foreach ($package in $built_pkgs) {
-              choco push -s "https://www.myget.org/F/vm-packages/api/v2" -k ${{ secrets.MYGET_TOKEN }} $package
+  publish:
+    runs-on: windows-2022
+    needs: [test_upload]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: myget
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get changed files
+        id: files
+        uses: Ana06/get-changed-files@25f79e676e7ea1868813e21465014798211fad8c # v2.3.0
+        with:
+          filter: 'packages/*/*.nuspec'
+      - name: Pack and push modified packages to MyGet
+        if: steps.files.outputs.added_modified_renamed != ''
+        env:
+          CHANGED_FILES: ${{ steps.files.outputs.added_modified_renamed }}
+          MYGET_TOKEN: ${{ secrets.MYGET_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Get-Location
+          $outDir = New-Item -ItemType Directory -Force "built_pkgs"
+          $pkgDirs = ($env:CHANGED_FILES -split '\s+' | Where-Object { $_ }) | ForEach-Object {
+              $dirName = (Get-Item -LiteralPath $_).Directory.Name
+              if ($dirName -cnotmatch '^[a-z0-9]+([._-][a-z0-9]+)*\.vm$') {
+                  throw "Invalid package directory name: $dirName"
+              }
+              $dirName
+          } | Select-Object -Unique
+
+          foreach ($pkg in $pkgDirs) {
+              Push-Location (Join-Path $root "packages\$pkg")
+              choco pack -y -out $outDir.FullName
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+              Pop-Location
           }
+
+          $failed = $false
+          foreach ($nupkg in (Get-ChildItem -LiteralPath $outDir.FullName -Filter *.nupkg)) {
+              choco push -s "https://www.myget.org/F/vm-packages/api/v2" -k "$env:MYGET_TOKEN" $nupkg.FullName
+              if ($LASTEXITCODE -ne 0) {
+                  Write-Error "Failed to push $($nupkg.Name)" -ErrorAction Continue
+                  $failed = $true
+              }
+          }
+          if ($failed) { exit 1 }

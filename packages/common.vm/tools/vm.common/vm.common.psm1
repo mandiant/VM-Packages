@@ -229,7 +229,8 @@ function VM-Install-Shortcut{
         [string] $iconLocation
     )
     $shortcutDir = Join-Path ${Env:TOOL_LIST_DIR} $category
-    $shortcut = Join-Path $shortcutDir "$toolName.lnk"
+    $safeToolName = $toolName -replace '[\\/]', '_'
+    $shortcut = Join-Path $shortcutDir "$safeToolName.lnk"
 
     # Set the default icon to be the executable's icon
     if (-Not $iconLocation) {$iconLocation = $executablePath}
@@ -457,19 +458,19 @@ function VM-Install-From-Zip {
 
         if ($verifySignature) {
             # Check signature of all executable files individually
-            Get-ChildItem -Path "$toolDir\*.exe", "$toolDir\*.dll" | ForEach-Object {
+            Get-ChildItem -Path $toolDir -Include *.exe, *.dll, *.msi -Recurse -File -ea 0 | ForEach-Object {
                 $file = $_
                 try {
                     # Check signature for each file
                     VM-Assert-Signature $file.FullName
                 } catch {
-                    VM-Write-Log-Exception $_
                     if ($_.Exception.Message -like "INVALID SIGNATURE*")
                     {
-                        # Remove the file with invalid signature
+                        # Remove the file before re-throwing via VM-Write-Log-Exception
                         VM-Write-Log "ERROR" "Removing file '$($file.FullName)' due to invalid signature"
                         Remove-Item $file.FullName -Force -ea 0 | Out-Null
                     }
+                    VM-Write-Log-Exception $_
                 }
             }
         }
@@ -692,7 +693,8 @@ function VM-Remove-Tool-Shortcut {
         [string] $category
     )
     $shortcutDir = Join-Path ${Env:TOOL_LIST_DIR} $category
-    $shortcut = Join-Path $shortcutDir "$shortcutName.lnk"
+    $safeShortcutName = $shortcutName -replace '[\\/]', '_'
+    $shortcut = Join-Path $shortcutDir "$safeShortcutName.lnk"
     Remove-Item $shortcut -Force -ea 0 | Out-Null
 }
 
@@ -800,19 +802,19 @@ function VM-Install-With-Installer {
 
         if ($verifySignature) {
             # Check signature of all executable files individually
-            Get-ChildItem -path $toolDir -include *.msi, *.exe -recurse -File -ea 0 | ForEach-Object {
+            Get-ChildItem -path $toolDir -include *.msi, *.exe, *.dll -recurse -File -ea 0 | ForEach-Object {
                 $file = $_
                 try {
                     # Check signature for each file
                     VM-Assert-Signature $file.FullName
                 } catch {
-                    VM-Write-Log-Exception $_
                     if ($_.Exception.Message -like "INVALID SIGNATURE*")
                     {
-                        # Remove the file with invalid signature
+                        # Remove the file before re-throwing via VM-Write-Log-Exception
                         VM-Write-Log "ERROR" "Removing file '$($file.FullName)' due to invalid signature"
                         Remove-Item $file.FullName -Force -ea 0 | Out-Null
                     }
+                    VM-Write-Log-Exception $_
                 }
             }
         }
@@ -1895,13 +1897,27 @@ function VM-Pip-Install {
         [string]$libraries # Comma-separated list of libraries to install, example: "flare-capa", "flare-capa,tabulate"
     )
     try {
-    	# Create output file to log python module installation details
-    	$outputFile = VM-New-Install-Log ${Env:VM_COMMON_DIR}
+        # Create output file to log python module installation details
+        $outputFile = VM-New-Install-Log ${Env:VM_COMMON_DIR}
 
-    	ForEach ($library in $libraries.Split(",")) {
-        	# Ignore warning with `-W ignore` to avoid warnings like deprecation to fail the installation
-        	Invoke-Expression "py -3.13 -W ignore -m pip install $library --disable-pip-version-check 2>&1 >> $outputFile"
-    	}
+        ForEach ($rawLibrary in $libraries.Split(",")) {
+            $library = $rawLibrary.Trim()
+            if ([string]::IsNullOrWhiteSpace($library) -or $library.StartsWith("#")) {
+                continue
+            }
+            # Ignore warning with `-W ignore` and temporarily relax ErrorActionPreference so pip stderr notices do not abort PS 5.1
+            $prevEAP = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & py -3.13 -W ignore -m pip install --disable-pip-version-check -- $library *>> $outputFile
+                $pipExit = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevEAP
+            }
+            if (($pipExit -ne 0) -and ($prevEAP -eq 'Stop')) {
+                throw "pip install failed for '$library' with exit code $pipExit"
+            }
+        }
     } catch {
         VM-Write-Log-Exception $_
     }
@@ -1937,7 +1953,13 @@ function VM-Pip-Uninstall {
     param (
         [string]$package
     )
-    Invoke-Expression "py -3.13 -m pip uninstall $package -y --disable-pip-version-check 2>&1"
+    $prevEAP = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & py -3.13 -m pip uninstall -y --disable-pip-version-check -- $package 2>&1
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
 }
 
 # Uninstall tool using Pip and remove shortcut in the Tools directory

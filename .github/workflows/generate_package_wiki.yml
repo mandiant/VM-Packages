@@ -1,34 +1,46 @@
 name: Generate Package Wiki
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [ main ]
   workflow_dispatch:  # Allow manual triggering
 
+concurrency:
+  group: generate-package-wiki
+  cancel-in-progress: false
+
 jobs:
   generate-wiki:
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Checkout Wiki Repo
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - name: Checkout Wiki Repo # zizmor: ignore[artipacked] credentials required for wiki git push
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}.wiki
           path: wiki
-          token: ${{ secrets.REPO_TOKEN }}
           fetch-depth: 0
 
-      - name: Generate Wiki Content
+      - name: Generate Wiki Content and Packages Badge JSON
         id: generate-content
-        run: python scripts/utils/generate_package_wiki.py
+        run: python3 scripts/utils/generate_package_wiki.py
 
       - name: Commit changes
         working-directory: wiki
         run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No wiki changes to push."
+            exit 0
+          fi
           git config user.email 'vm-packages@google.com'
           git config user.name 'vm-packages'
-          git add . # Create page if it doesn't exist
-          git commit -am "Update Package Wiki"
+          git add .
+          git commit -m "Update Package Wiki"
           git push
