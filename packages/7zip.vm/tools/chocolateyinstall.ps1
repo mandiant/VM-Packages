@@ -30,14 +30,13 @@ try {
   $executablePath = Join-Path $toolDir "${toolName}FM.exe" -Resolve
   VM-Install-Shortcut $toolName $category $executablePath
 
-  # Test integrity of the archive (which also check that the password is correct) before extraction.
-  $7zCommand = @'
-	cmd /c (7z t -pinfected "%1" || (
-		cmd /c start mshta vbscript:Execute^(
-			"msgbox ""The password is not 'infected' or the archive is corrupted!!"", vbOKOnly, ""7z Error"":close"
-		^) && call
-	)) && 7z x -pinfected "%1"
-'@ -replace "`t", "" -replace "`n", ""
+  # The right-click entry runs unzip_infected.ps1, which tests the archive (and so the password)
+  # before extracting it. The script gets the archive path as a single argument and passes it
+  # straight to 7z.exe: putting "%1" in a cmd.exe command line lets cmd expand %VARIABLES% in the
+  # file name, which allows command injection through crafted file names.
+  $unzipScriptPath = Join-Path $(Split-Path $MyInvocation.MyCommand.Definition) "unzip_infected.ps1" -Resolve
+  $executableCmd = Join-Path "${PSHome}" "powershell.exe" -Resolve
+  $7zCommand = "`"$executableCmd`" -NoProfile -ExecutionPolicy Bypass -File `"$unzipScriptPath`" `"$7zExecutablePath`" `"%1`""
 
   # Add 7z unzip with password "infected" to the right menu for the most common extensions.
   # 7z can unzip other file extensions like .docx but these don't likely use the infected password.
