@@ -30,13 +30,12 @@ try {
   $executablePath = Join-Path $toolDir "${toolName}FM.exe" -Resolve
   VM-Install-Shortcut $toolName $category $executablePath
 
-  # The right-click entry runs unzip_infected.ps1, which tests the archive (and so the password)
-  # before extracting it. The script gets the archive path as a single argument and passes it
-  # straight to 7z.exe: putting "%1" in a cmd.exe command line lets cmd expand %VARIABLES% in the
-  # file name, which allows command injection through crafted file names.
-  $unzipScriptPath = Join-Path $(Split-Path $MyInvocation.MyCommand.Definition) "unzip_infected.ps1" -Resolve
-  $executableCmd = Join-Path "${PSHome}" "powershell.exe" -Resolve
-  $7zCommand = "`"$executableCmd`" -NoProfile -ExecutionPolicy Bypass -File `"$unzipScriptPath`" `"$7zExecutablePath`" `"%1`""
+  # Extract with 7zG.exe, which shows a progress window and lists errors such as a wrong password.
+  # The archive path goes straight to 7zG as a single argument. Don't run "%1" through cmd.exe:
+  # cmd expands %VARIABLES% in the file name, which allows command injection with crafted file names.
+  # With a wrong password, .zip archives can leave empty files next to the "Wrong password" errors.
+  $7zGuiExecutablePath = Join-Path $toolDir "${toolName}G.exe" -Resolve
+  $7zCommand = "`"$7zGuiExecutablePath`" x -pinfected `"%1`""
 
   # Add 7z unzip with password "infected" to the right menu for the most common extensions.
   # 7z can unzip other file extensions like .docx but these don't likely use the infected password.
