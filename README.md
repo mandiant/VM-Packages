@@ -32,13 +32,13 @@ This reduces manual maintenance and simplifies contributions.
 
 ## Automation using GitHub Actions
 
-Once a package is submitted, our pull request automation test the package to see if it builds and installs correctly.
+Once a package is submitted, our pull request automation tests the package to see if it builds and installs correctly.
 Additionally, we build and test each package on a daily basis to check for any errors.
 Simply being aware of broken packages should quickly solve a lot of problems VM users faced in the past.
 To see the daily test results check the [Daily Failures](https://github.com/mandiant/VM-Packages/wiki/Daily-Failures) and [MyGet Version Mismatches](https://github.com/mandiant/VM-Packages/wiki/MyGet-Version-Mismatches) wiki pages.
 The status is also displayed in the badges at the beginning of this README.
 
-We have also automated other task, such as the creation of new packages (using [`create_package_template.py`](https://github.com/mandiant/VM-Packages/blob/main/scripts/utils/create_package_template.py)) and the package updates (using [`update_package.py`](https://github.com/mandiant/VM-Packages/blob/main/scripts/utils/update_package.py)).
+We have also automated other tasks, such as the creation of new packages (using [`create_package_template.py`](https://github.com/mandiant/VM-Packages/blob/main/scripts/utils/create_package_template.py)) and the package updates (using [`update_package.py`](https://github.com/mandiant/VM-Packages/blob/main/scripts/utils/update_package.py)).
 
 
 ## Documentation
