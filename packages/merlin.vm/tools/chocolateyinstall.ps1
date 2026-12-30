@@ -5,8 +5,8 @@ $toolName = 'Merlin'
 $category = VM-Get-Category($MyInvocation.MyCommand.Definition)
 $toolDir = Join-Path ${Env:RAW_TOOLS_DIR} $toolName
 
-$zipUrl = 'https://github.com/Ne0nd0g/merlin/releases/download/v2.2.2/merlinServer-Windows-x64.7z'
-$zipSha256 = '6a93f70be0720d1ca3c4938f79fbef947c0be21d94b61a634d6a2a7061334983'
+$zipUrl = 'https://github.com/Ne0nd0g/merlin/releases/download/v2.3.0/merlinServer-Windows-x64.7z'
+$zipSha256 = '29156f068118cbfeb8e4093306444f2bb22051f3c0fe61f49a36c90ff665b2d0'
 $zipPassword = 'merlin'
 $fileName = 'merlinServer-Windows-x64'
 
